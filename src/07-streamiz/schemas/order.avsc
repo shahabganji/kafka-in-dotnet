@@ -1,0 +1,10 @@
+{
+  "type": "record",
+  "name": "Order",
+  "namespace": "Contracts",
+  "fields": [
+    { "name": "OrderId",    "type": "string" },
+    { "name": "CustomerId", "type": "string" },
+    { "name": "CreatedAt",  "type": "long"   }
+  ]
+}

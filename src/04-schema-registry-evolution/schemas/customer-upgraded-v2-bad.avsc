@@ -1,0 +1,11 @@
+{
+  "type": "record",
+  "name": "CustomerUpgraded",
+  "namespace": "Contracts",
+  "fields": [
+    { "name": "CustomerId", "type": "string" },
+    { "name": "UpgradedAt", "type": "long" },
+    { "name": "Tier",       "type": "string" },
+    { "name": "Region",     "type": "string" }
+  ]
+}
