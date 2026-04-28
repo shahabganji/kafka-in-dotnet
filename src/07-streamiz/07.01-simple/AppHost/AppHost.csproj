@@ -1,0 +1,24 @@
+<Project Sdk="Aspire.AppHost.Sdk/13.0.1">
+
+    <PropertyGroup>
+        <OutputType>Exe</OutputType>
+        <UserSecretsId>199ed296-ac20-48be-8c74-8d3a6884f982</UserSecretsId>
+    </PropertyGroup>
+
+    <ItemGroup>
+      <ProjectReference Include="..\KafkaStreamGettingStarted.Producer\KafkaStreamGettingStarted.Producer.csproj" />
+      <ProjectReference Include="..\KafkaStreamGettingStarted.Streaming\KafkaStreamGettingStarted.Streaming.csproj" />
+    </ItemGroup>
+
+    <ItemGroup>
+      <PackageReference Include="Aspire.Hosting.AppHost" />
+      <PackageReference Include="Aspire.Hosting.Azure.CosmosDB" />
+      <PackageReference Include="Aspire.Hosting.Kafka" />
+    </ItemGroup>
+
+    <ItemGroup>
+      <None Remove="manifest.json" />
+      <None Remove="aspirate-state.json" />
+    </ItemGroup>
+
+</Project>

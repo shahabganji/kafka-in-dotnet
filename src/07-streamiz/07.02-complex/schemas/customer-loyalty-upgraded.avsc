@@ -1,0 +1,11 @@
+{
+  "type": "record",
+  "name": "CustomerLoyaltyUpgraded",
+  "namespace": "Contracts",
+  "fields": [
+    { "name": "CustomerId",  "type": "string" },
+    { "name": "OrderId",     "type": "string" },
+    { "name": "TotalAmount", "type": "double" },
+    { "name": "UpgradedAt",  "type": "long"   }
+  ]
+}

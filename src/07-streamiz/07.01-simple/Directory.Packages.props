@@ -1,0 +1,16 @@
+<Project>
+  <PropertyGroup>
+    <!-- Enable central package management, https://learn.microsoft.com/en-us/nuget/consume-packages/Central-Package-Management -->
+    <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageVersion Include="Aspire.Hosting.AppHost" Version="13.2.3" />
+    <PackageVersion Include="Aspire.Hosting.Azure.CosmosDB" Version="13.2.3" />
+    <PackageVersion Include="Microsoft.Extensions.Hosting" Version="10.0.0" />
+    <PackageVersion Include="Confluent.Kafka" Version="2.12.0" />
+    <PackageVersion Include="Bogus" Version="35.6.5" />
+    <PackageVersion Include="Streamiz.Kafka.Net" Version="1.7.1" />
+    <PackageVersion Include="Streamiz.Kafka.Net.SchemaRegistry.SerDes.Json" Version="1.7.1" />
+    <PackageVersion Include="Aspire.Hosting.Kafka" Version="13.2.3" />
+  </ItemGroup>
+</Project>

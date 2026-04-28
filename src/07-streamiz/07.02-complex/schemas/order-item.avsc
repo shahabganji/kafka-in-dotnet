@@ -1,0 +1,12 @@
+{
+  "type": "record",
+  "name": "OrderItem",
+  "namespace": "Contracts",
+  "fields": [
+    { "name": "OrderId",     "type": "string" },
+    { "name": "ItemId",      "type": "string" },
+    { "name": "ProductName", "type": "string" },
+    { "name": "Price",       "type": "double" },
+    { "name": "Quantity",    "type": "int"    }
+  ]
+}
