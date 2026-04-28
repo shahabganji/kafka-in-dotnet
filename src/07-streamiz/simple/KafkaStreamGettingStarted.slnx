@@ -1,0 +1,10 @@
+<Solution>
+  <Folder Name="/_root/">
+    <File Path="Directory.Build.props" />
+    <File Path="Directory.Packages.props" />
+  </Folder>
+  <Project Path="AppHost/AppHost.csproj" />
+  <Project Path="KafkaStreamGettingStarted.Contracts\KafkaStreamGettingStarted.Contracts.csproj" />
+  <Project Path="KafkaStreamGettingStarted.Producer\KafkaStreamGettingStarted.Producer.csproj" />
+  <Project Path="KafkaStreamGettingStarted.Streaming\KafkaStreamGettingStarted.Streaming.csproj" />
+</Solution>
