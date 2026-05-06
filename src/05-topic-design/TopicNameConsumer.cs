@@ -50,7 +50,18 @@ try
 {
     while (!cts.IsCancellationRequested)
     {
-        var result = consumer.Consume(cts.Token);
+        ConsumeResult<string, GenericRecord> result;
+        try
+        {
+            result = consumer.Consume(cts.Token);
+        }
+        catch (ConsumeException ex) when (ex.Error.Code == ErrorCode.UnknownTopicOrPart)
+        {
+            // The producer creates topics on first write; ignore until they show up.
+            await Task.Delay(TimeSpan.FromMilliseconds(500), cts.Token);
+            continue;
+        }
+
         var rec = result.Message.Value;
         var fullName = rec.Schema.Fullname;
 

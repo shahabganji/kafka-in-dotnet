@@ -2,9 +2,6 @@ using Projects;
 
 var builder = DistributedApplication.CreateBuilder(args);
 
-builder.AddAzureCosmosDB("db").RunAsEmulator();
-
-
 var broker = builder
     .AddKafka("broker");
 

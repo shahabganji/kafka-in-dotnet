@@ -23,8 +23,8 @@ builder.Services.AddKafka(kafka => kafka
         .AddConsumer(consumer => consumer
             .Topic("hello-world")
             .WithGroupId("hello-world-consumer")
-            // .WithBufferSize(100)
-            // .WithWorkersCount(1)
+            .WithBufferSize(100)
+            .WithWorkersCount(1)
             .WithAutoOffsetReset(AutoOffsetReset.Earliest)
             .AddMiddlewares(m => m
                 .AddSingleTypeDeserializer<HelloMessage, JsonCoreDeserializer>()

@@ -140,10 +140,21 @@ CommandOptions Opts(string description, string icon) => new()
     IconVariant = IconVariant.Regular
 };
 
+async Task<ExecuteCommandResult> RegisterV1AndSetBackwardAsync(ExecuteCommandContext ctx)
+{
+    var register = await RegisterSchemaAsync("v1", ctx);
+    if (register.ErrorMessage is not null)
+        return register;
+    // Apicurio ccompat does not enforce a default compat rule on new subjects, so
+    // 02b/03b would silently pass without this. Pin the subject to BACKWARD now so
+    // the rejection demo behaves as DEMO-FLOW.md describes.
+    return await SetCompatibilityAsync("BACKWARD", ctx);
+}
+
 apicurio
     .WithCommand("01-register-v1", "01 · Register schema v1 (baseline)",
-        ctx => RegisterSchemaAsync("v1", ctx),
-        Opts("POST schemas/customer-upgraded-v1.avsc → /subjects/customer-upgraded-value/versions. Baseline schema, no compatibility check.", "DatabaseArrowUp"))
+        RegisterV1AndSetBackwardAsync,
+        Opts("POST schemas/customer-upgraded-v1.avsc → /subjects/customer-upgraded-value/versions, then PUT compatibility=BACKWARD on the subject so the rejection demo (02b/03b) is enforced.", "DatabaseArrowUp"))
     .WithCommand("02-check-compat-v2", "02 · Check v2 compatibility (BACKWARD)",
         ctx => CheckCompatibilityAsync("v2", ctx),
         Opts("POST v2 to /compatibility/subjects/.../versions/latest under current mode (BACKWARD). Fails the command if is_compatible=false.", "Checkmark"))

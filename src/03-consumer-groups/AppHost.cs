@@ -24,14 +24,35 @@ builder.AddCSharpApp("producer", "Producer.cs")
     .WithReference(kafka)
     .WaitForCompletion(topicInit);
 
-builder.AddCSharpApp("consumer-confluent", "Consumer.Confluent.cs")
-    .WithReference(kafka)
-    .WithReplicas(3)
+// Replicated consumers are launched via AddExecutable (`dotnet run --file <…>.cs`) instead
+// of AddCSharpApp + WithReplicas. AddCSharpApp injects `--no-cache` which forces every
+// replica to rebuild on launch; that triggers a CS2012 race on the shared runfile build
+// outputs. Plain `dotnet run` shares the cached build across replicas — but only after
+// the cache exists, so we run a one-shot warmup with WARMUP=1 first to populate it.
+var workingDir = builder.AppHostDirectory;
+
+var confluentWarmup = builder.AddExecutable(
+        "consumer-confluent-warmup", "dotnet", workingDir, "run", "--file", "Consumer.Confluent.cs")
+    .WithEnvironment("WARMUP", "1")
     .WaitForCompletion(topicInit);
 
-builder.AddCSharpApp("consumer-kafkaflow", "Consumer.KafkaFlow.cs")
-    .WithReference(kafka)
-    .WithReplicas(2)
+var kafkaflowWarmup = builder.AddExecutable(
+        "consumer-kafkaflow-warmup", "dotnet", workingDir, "run", "--file", "Consumer.KafkaFlow.cs")
+    .WithEnvironment("WARMUP", "1")
     .WaitForCompletion(topicInit);
+
+for (var i = 1; i <= 3; i++)
+{
+    builder.AddExecutable($"consumer-confluent-{i}", "dotnet", workingDir, "run", "--file", "Consumer.Confluent.cs")
+        .WithReference(kafka)
+        .WaitForCompletion(confluentWarmup);
+}
+
+for (var i = 1; i <= 2; i++)
+{
+    builder.AddExecutable($"consumer-kafkaflow-{i}", "dotnet", workingDir, "run", "--file", "Consumer.KafkaFlow.cs")
+        .WithReference(kafka)
+        .WaitForCompletion(kafkaflowWarmup);
+}
 
 builder.Build().Run();
