@@ -1,0 +1,9 @@
+global using System;
+global using System.Threading;
+global using System.Threading.Tasks;
+global using Consumer;
+global using Contracts;
+global using KafkaFlow;
+global using Microsoft.Extensions.Logging.Abstractions;
+global using NSubstitute;
+global using Xunit;

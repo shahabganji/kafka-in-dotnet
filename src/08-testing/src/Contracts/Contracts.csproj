@@ -6,10 +6,63 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <RootNamespace>Contracts</RootNamespace>
     <AssemblyName>Contracts</AssemblyName>
+    <!--
+      This project contains only Avro-generated sources. Disable the default Compile
+      glob so the _RegisterAvroSources target below is the single source of truth
+      for @(Compile) — avoids duplicate-item warnings on incremental builds.
+    -->
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
   </PropertyGroup>
 
   <ItemGroup>
     <PackageReference Include="Apache.Avro" Version="1.12.0" />
   </ItemGroup>
+
+  <!--
+    Auto-generate C# contracts from Avro schemas (.avsc) on every build.
+    The local `Apache.Avro.Tools` dotnet tool is restored if missing, then `avrogen`
+    is invoked once per schema. MSBuild's Inputs/Outputs tracking keeps it incremental:
+    the target only re-runs when a schema is newer than the stamp, or when a new schema
+    is added (because the @(AvroSchema) item set changes).
+  -->
+  <PropertyGroup>
+    <AvroSampleRoot>$(MSBuildThisFileDirectory)..\..\</AvroSampleRoot>
+    <AvroSchemasDir>$(AvroSampleRoot)schemas\</AvroSchemasDir>
+    <AvroGenStamp>$(MSBuildProjectDirectory)/obj/avro-generated.stamp</AvroGenStamp>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <AvroSchema Include="$(AvroSchemasDir)*.avsc" />
+  </ItemGroup>
+
+  <Target Name="RestoreAvroTools"
+          Condition="'@(AvroSchema)' != ''"
+          BeforeTargets="GenerateAvroClasses">
+    <Exec Command="dotnet tool restore" WorkingDirectory="$(AvroSampleRoot)" />
+  </Target>
+
+  <Target Name="GenerateAvroClasses"
+          Condition="'@(AvroSchema)' != ''"
+          Inputs="@(AvroSchema)"
+          Outputs="$(AvroGenStamp)">
+    <Message Importance="high" Text="Generating Avro classes from %(AvroSchema.Filename)%(AvroSchema.Extension)" />
+    <Exec Command="dotnet avrogen -s &quot;%(AvroSchema.FullPath)&quot; &quot;$(MSBuildProjectDirectory)&quot; --skip-directories"
+          WorkingDirectory="$(AvroSampleRoot)" />
+    <MakeDir Directories="$(MSBuildProjectDirectory)/obj" />
+    <Touch Files="$(AvroGenStamp)" AlwaysCreate="true" />
+  </Target>
+
+  <!--
+    With EnableDefaultCompileItems=false, the project starts with an empty @(Compile).
+    Discover the generated files (which are guaranteed to exist by the time this target
+    runs, because it depends on GenerateAvroClasses) and feed them to CoreCompile.
+  -->
+  <Target Name="_RegisterAvroSources"
+          DependsOnTargets="GenerateAvroClasses"
+          BeforeTargets="BeforeCompile;BeforeRebuild">
+    <ItemGroup>
+      <Compile Include="$(MSBuildProjectDirectory)\*.cs" />
+    </ItemGroup>
+  </Target>
 
 </Project>

@@ -1,6 +1,7 @@
 #:sdk Aspire.AppHost.Sdk@13.2.2
 #:package Aspire.Hosting.AppHost@13.2.2
 #:package Aspire.Hosting.Kafka@13.2.2
+#:package Aspire.Hosting.PostgreSQL@13.2.2
 
 #pragma warning disable ASPIRECSHARPAPPS001
 
@@ -21,14 +22,25 @@ var schemaRegistry = builder
 
 kafka.WithKafkaUI();
 
+var postgres = builder.AddPostgres("postgres");
+var customerDb = postgres.AddDatabase("customer-upgrades");
+
+// Both apps are WebApplication-based (so WebApplicationFactory<Program> works in tests),
+// but neither serves real HTTP — bind Kestrel to a random port so the two don't fight for :5000.
 builder.AddProject("producer", "src/Producer/Producer.csproj")
-    .WithReference(kafka).WaitFor(kafka)
-    .WithEnvironment("SchemaRegistry__Url", schemaRegistry.GetEndpoint("http"))
-    .WaitFor(schemaRegistry);
+    .WaitFor(kafka)
+    .WaitFor(schemaRegistry)
+    .WithEnvironment("ASPNETCORE_URLS", "http://127.0.0.1:0")
+    .WithEnvironment("Kafka__BootstrapServers", kafka.Resource.ConnectionStringExpression)
+    .WithEnvironment("Kafka__SchemaRegistryUrl", schemaRegistry.GetEndpoint("http"));
 
 builder.AddProject("consumer", "src/Consumer/Consumer.csproj")
-    .WithReference(kafka).WaitFor(kafka)
-    .WithEnvironment("SchemaRegistry__Url", schemaRegistry.GetEndpoint("http"))
-    .WaitFor(schemaRegistry);
+    .WaitFor(kafka)
+    .WaitFor(schemaRegistry)
+    .WaitFor(customerDb)
+    .WithEnvironment("ASPNETCORE_URLS", "http://127.0.0.1:0")
+    .WithEnvironment("Kafka__BootstrapServers", kafka.Resource.ConnectionStringExpression)
+    .WithEnvironment("Kafka__SchemaRegistryUrl", schemaRegistry.GetEndpoint("http"))
+    .WithEnvironment("Postgres__ConnectionString", customerDb.Resource.ConnectionStringExpression);
 
 builder.Build().Run();

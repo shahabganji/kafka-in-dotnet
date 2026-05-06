@@ -4,8 +4,9 @@
   "namespace": "Contracts",
   "fields": [
     { "name": "CustomerId", "type": "string" },
-    { "name": "UpgradedAt", "type": "long" },
+    { "name": "UpgradedAt", "type": { "type": "long", "logicalType": "timestamp-millis" } },
     { "name": "Tier",       "type": "string" },
-    { "name": "Source",     "type": ["null", "string"], "default": null }
+    { "name": "Source",     "type": ["null", "string"], "default": null },
+    { "name": "Age",        "type": ["null", "int"] }
   ]
 }

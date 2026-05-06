@@ -17,6 +17,7 @@ public sealed class CustomerUpgradedFactory(TimeProvider? timeProvider = null) :
 {
     internal static readonly string[] Tiers = ["bronze", "silver", "gold", "platinum"];
     internal static readonly string?[] Sources = ["web", "mobile", "in-store", null, "partner"];
+    internal static readonly int?[] Ages = [25, 34, null, 42, 19, null, 58];
 
     private readonly TimeProvider _time = timeProvider ?? TimeProvider.System;
 
@@ -29,9 +30,10 @@ public sealed class CustomerUpgradedFactory(TimeProvider? timeProvider = null) :
         return new CustomerUpgraded
         {
             CustomerId = $"cust-{counter:D5}",
-            UpgradedAt = _time.GetUtcNow().ToUnixTimeMilliseconds(),
+            UpgradedAt = _time.GetUtcNow().UtcDateTime,
             Tier = Tiers[counter % Tiers.Length],
             Source = Sources[counter % Sources.Length],
+            Age = Ages[counter % Ages.Length],
         };
     }
 }

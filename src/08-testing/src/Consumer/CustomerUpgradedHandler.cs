@@ -13,15 +13,12 @@ public sealed class CustomerUpgradedHandler(
     ICustomerUpgradedSink sink,
     ILogger<CustomerUpgradedHandler> log) : IMessageHandler<CustomerUpgraded>
 {
-    /// <summary>Topic this handler is wired to.</summary>
-    public const string Topic = "customer-upgraded";
-
-    /// <summary>Consumer group id.</summary>
-    public const string GroupId = "customer-upgraded-consumer";
-
     /// <inheritdoc />
     public Task Handle(IMessageContext context, CustomerUpgraded message)
     {
+        ArgumentNullException.ThrowIfNull(context);
+        ArgumentNullException.ThrowIfNull(message);
+
         log.LogInformation("<- {Topic}[{Partition}]@{Offset} key={Key} tier={Tier}",
             context.ConsumerContext.Topic,
             context.ConsumerContext.Partition,
@@ -32,10 +29,9 @@ public sealed class CustomerUpgradedHandler(
         return HandleAsync(message, context.ConsumerContext.WorkerStopped).AsTask();
     }
 
-    /// <summary>Pure handling logic — visible for unit tests.</summary>
-    public async ValueTask HandleAsync(CustomerUpgraded message, CancellationToken cancellationToken)
+    /// <summary>Pure handling logic — payload validation + sink forwarding.</summary>
+    private async ValueTask HandleAsync(CustomerUpgraded message, CancellationToken cancellationToken)
     {
-        ArgumentNullException.ThrowIfNull(message);
         if (string.IsNullOrWhiteSpace(message.CustomerId))
             throw new ArgumentException("CustomerId is required", nameof(message));
         if (string.IsNullOrWhiteSpace(message.Tier))

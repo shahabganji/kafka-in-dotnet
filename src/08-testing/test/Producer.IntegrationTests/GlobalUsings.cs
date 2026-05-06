@@ -1,0 +1,14 @@
+global using System;
+global using System.Collections.Generic;
+global using System.Threading;
+global using System.Threading.Tasks;
+global using Confluent.Kafka;
+global using Confluent.Kafka.SyncOverAsync;
+global using Confluent.SchemaRegistry;
+global using Confluent.SchemaRegistry.Serdes;
+global using Contracts;
+global using Microsoft.AspNetCore.Hosting;
+global using Microsoft.AspNetCore.Mvc.Testing;
+global using Microsoft.Extensions.Configuration;
+global using Testcontainers.Redpanda;
+global using Xunit;

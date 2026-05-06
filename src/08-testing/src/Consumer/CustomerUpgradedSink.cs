@@ -1,4 +1,6 @@
 using Contracts;
+using Dapper;
+using Npgsql;
 
 namespace Consumer;
 
@@ -12,21 +14,39 @@ public interface ICustomerUpgradedSink
     ValueTask AcceptAsync(CustomerUpgraded message, CancellationToken cancellationToken);
 }
 
-/// <summary>In-memory sink — collects everything the consumer hands it. Useful for tests and demos.</summary>
-public sealed class InMemoryCustomerUpgradedSink : ICustomerUpgradedSink
+/// <summary>
+/// Persists processed <see cref="CustomerUpgraded"/> events to the
+/// <c>customer_upgrades</c> table via Dapper. Uses the shared <see cref="NpgsqlDataSource"/>
+/// for connection pooling. Upserts on <c>customer_id</c> so replays and re-deliveries
+/// converge to the latest state instead of erroring on the primary key.
+/// </summary>
+public sealed class PostgresCustomerUpgradedSink(NpgsqlDataSource dataSource) : ICustomerUpgradedSink
 {
-    private readonly List<CustomerUpgraded> _events = [];
-    private readonly Lock _gate = new();
-
-    public IReadOnlyList<CustomerUpgraded> Received
-    {
-        get { lock (_gate) return [.. _events]; }
-    }
+    private const string UpsertSql =
+        """
+        INSERT INTO customer_upgrades (customer_id, upgraded_at, tier, source, age)
+        VALUES (@CustomerId, @UpgradedAt, @Tier, @Source, @Age)
+        ON CONFLICT (customer_id) DO UPDATE
+            SET upgraded_at = EXCLUDED.upgraded_at,
+                tier        = EXCLUDED.tier,
+                source      = EXCLUDED.source,
+                age         = EXCLUDED.age
+        """;
 
     /// <inheritdoc />
-    public ValueTask AcceptAsync(CustomerUpgraded message, CancellationToken cancellationToken)
+    public async ValueTask AcceptAsync(CustomerUpgraded message, CancellationToken cancellationToken)
     {
-        lock (_gate) _events.Add(message);
-        return ValueTask.CompletedTask;
+        await using var conn = await dataSource.OpenConnectionAsync(cancellationToken);
+        await conn.ExecuteAsync(new CommandDefinition(
+            UpsertSql,
+            new
+            {
+                message.CustomerId,
+                UpgradedAt = DateTime.SpecifyKind(message.UpgradedAt, DateTimeKind.Utc),
+                message.Tier,
+                message.Source,
+                message.Age,
+            },
+            cancellationToken: cancellationToken));
     }
 }
