@@ -58,6 +58,7 @@ try
         var order = JsonSerializer.Deserialize<Order>(result.Message.Value)
             ?? throw new InvalidOperationException("null order");
         Console.WriteLine($"[{instance}] OK    p{result.Partition.Value}@{result.Offset.Value} id={messageId} #{order.Number} (inbox={inbox.Count})");
+        
         consumer.Commit(result);
     }
 }

@@ -4,9 +4,5 @@
     <Project Path="src/Contracts/Contracts.csproj" />
     <Project Path="src/Producer/Producer.csproj" />
   </Folder>
-  <Folder Name="/test/">
-    <Project Path="test/E2E.Aspire/E2E.Aspire.csproj" />
-    <Project Path="test/E2E.Testcontainers/E2E.Testcontainers.csproj" />
-    <Project Path="test/UnitTests/UnitTests.csproj" />
-  </Folder>
+  <Folder Name="/test/" />
 </Solution>

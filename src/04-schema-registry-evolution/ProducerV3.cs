@@ -20,7 +20,7 @@ using var producer = new ProducerBuilder<string, CustomerUpgraded>(
     .SetKeySerializer(Serializers.Utf8)
     .SetValueSerializer(new AvroSerializer<CustomerUpgraded>(
         registry,
-        new AvroSerializerConfig { AutoRegisterSchemas = false }))
+        new AvroSerializerConfig { AutoRegisterSchemas = true }))
     .Build();
 
 using var cts = new CancellationTokenSource();

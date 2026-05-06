@@ -20,7 +20,11 @@ using var producer = new ProducerBuilder<string, CustomerUpgraded>(
     .SetKeySerializer(Serializers.Utf8)
     .SetValueSerializer(new AvroSerializer<CustomerUpgraded>(
         registry,
-        new AvroSerializerConfig { AutoRegisterSchemas = false }))
+        // AutoRegisterSchemas=true: producer registers its embedded schema on first send
+        // and uses the returned id. Avoids LookupSchema-by-content, which fails against
+        // Apicurio ccompat unless the registered bytes match the SDK's canonical form
+        // exactly (a known interop quirk in Confluent.SchemaRegistry.Serdes 2.10.x).
+        new AvroSerializerConfig { AutoRegisterSchemas = true }))
     .Build();
 
 using var cts = new CancellationTokenSource();
