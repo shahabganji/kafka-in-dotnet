@@ -6,6 +6,6 @@
     { "name": "CustomerId", "type": "string" },
     { "name": "UpgradedAt", "type": "long" },
     { "name": "Tier",       "type": "string" },
-    { "name": "Source",     "type": ["null", "string"], "default": null }
+    { "name": "Source",     "type": "string" }
   ]
 }

@@ -44,7 +44,7 @@ try
         var result = consumer.Consume(cts.Token);
         var e = result.Message.Value;
 
-        Console.WriteLine($"v1 <- {result.Topic}[{result.Partition.Value}]@{result.Offset.Value} key={result.Message.Key} tier={e.Tier} source={e.Source ?? "(null)"}");
+        Console.WriteLine($"v1 <- {result.Topic}[{result.Partition.Value}]@{result.Offset.Value} key={result.Message.Key} tier={e.Tier} source={e.Source}");
 
         consumer.Commit(result);
     }
@@ -66,21 +66,21 @@ namespace Contracts
             "{\"name\":\"CustomerId\",\"type\":\"string\"}," +
             "{\"name\":\"UpgradedAt\",\"type\":\"long\"}," +
             "{\"name\":\"Tier\",\"type\":\"string\"}," +
-            "{\"name\":\"Source\",\"type\":[\"null\",\"string\"],\"default\":null}]}");
+            "{\"name\":\"Source\",\"type\":\"string\"}]}");
 
         public virtual global::Avro.Schema Schema => _SCHEMA;
 
         public string CustomerId { get; set; } = string.Empty;
         public long UpgradedAt { get; set; }
         public string Tier { get; set; } = string.Empty;
-        public string? Source { get; set; }
+        public string Source { get; set; } = string.Empty;
 
         public virtual object Get(int fieldPos) => fieldPos switch
         {
             0 => CustomerId,
             1 => UpgradedAt,
             2 => Tier,
-            3 => Source!,
+            3 => Source,
             _ => throw new global::Avro.AvroRuntimeException("Bad index " + fieldPos + " in Get()")
         };
 
@@ -91,7 +91,7 @@ namespace Contracts
                 case 0: CustomerId = (string)fieldValue; break;
                 case 1: UpgradedAt = (long)fieldValue; break;
                 case 2: Tier = (string)fieldValue; break;
-                case 3: Source = (string?)fieldValue; break;
+                case 3: Source = (string)fieldValue; break;
                 default: throw new global::Avro.AvroRuntimeException("Bad index " + fieldPos + " in Put()");
             }
         }

@@ -32,7 +32,7 @@ Console.CancelKeyPress += (_, e) => { e.Cancel = true; cts.Cancel(); };
 
 const string topic = "customer-upgraded";
 var tiers = new[] { "bronze", "silver", "gold", "platinum" };
-var sources = new string?[] { "web", "mobile", "in-store", null, "partner" };
+var sources = new[] { "web", "mobile", "in-store", "direct", "partner" };
 var counter = 0;
 
 Console.WriteLine($"producer-v1 started — broker={bootstrap} registry={registryUrl} topic={topic}");
@@ -53,7 +53,7 @@ while (!cts.IsCancellationRequested)
         new Message<string, CustomerUpgraded> { Key = customerId, Value = evt },
         cts.Token);
 
-    Console.WriteLine($"v1 -> {result.Topic}[{result.Partition.Value}]@{result.Offset.Value} key={customerId} tier={evt.Tier} source={evt.Source ?? "(null)"}");
+    Console.WriteLine($"v1 -> {result.Topic}[{result.Partition.Value}]@{result.Offset.Value} key={customerId} tier={evt.Tier} source={evt.Source}");
 
     counter++;
     try { await Task.Delay(TimeSpan.FromSeconds(1), cts.Token); }
@@ -73,21 +73,21 @@ namespace Contracts
             "{\"name\":\"CustomerId\",\"type\":\"string\"}," +
             "{\"name\":\"UpgradedAt\",\"type\":\"long\"}," +
             "{\"name\":\"Tier\",\"type\":\"string\"}," +
-            "{\"name\":\"Source\",\"type\":[\"null\",\"string\"],\"default\":null}]}");
+            "{\"name\":\"Source\",\"type\":\"string\"}]}");
 
         public virtual global::Avro.Schema Schema => _SCHEMA;
 
         public string CustomerId { get; set; } = string.Empty;
         public long UpgradedAt { get; set; }
         public string Tier { get; set; } = string.Empty;
-        public string? Source { get; set; }
+        public string Source { get; set; } = string.Empty;
 
         public virtual object Get(int fieldPos) => fieldPos switch
         {
             0 => CustomerId,
             1 => UpgradedAt,
             2 => Tier,
-            3 => Source!,
+            3 => Source,
             _ => throw new global::Avro.AvroRuntimeException("Bad index " + fieldPos + " in Get()")
         };
 
@@ -98,7 +98,7 @@ namespace Contracts
                 case 0: CustomerId = (string)fieldValue; break;
                 case 1: UpgradedAt = (long)fieldValue; break;
                 case 2: Tier = (string)fieldValue; break;
-                case 3: Source = (string?)fieldValue; break;
+                case 3: Source = (string)fieldValue; break;
                 default: throw new global::Avro.AvroRuntimeException("Bad index " + fieldPos + " in Put()");
             }
         }

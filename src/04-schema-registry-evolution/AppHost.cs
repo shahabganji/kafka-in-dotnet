@@ -1,6 +1,6 @@
-#:sdk Aspire.AppHost.Sdk@13.2.2
-#:package Aspire.Hosting.AppHost@13.2.2
-#:package Aspire.Hosting.Kafka@13.2.2
+#:sdk Aspire.AppHost.Sdk@13.3.0
+#:package Aspire.Hosting.AppHost@13.3.0
+#:package Aspire.Hosting.Kafka@13.3.0
 
 using System.Net.Http;
 using System.Runtime.CompilerServices;
@@ -10,309 +10,311 @@ using Aspire.Hosting.ApplicationModel;
 
 #pragma warning disable ASPIRECSHARPAPPS001
 
+// =====================================================================================
+// Constants
+// =====================================================================================
 const string Subject = "customer-upgraded-value";
+const string CcompatPath = "/apis/ccompat/v7";
+const string NativePath = "/apis/registry/v2";
 const string SchemaContentType = "application/vnd.schemaregistry.v1+json";
+const string ApicurioGroup = "default";
+const string ApicurioFooArtifact = "customer-foo";
+const string ApicurioBarArtifact = "customer-bar";
+const string ApicurioPromotedArtifact = "customer-promoted";
 
-static string AppHostDir([CallerFilePath] string path = "") => Path.GetDirectoryName(path)!;
+static string AppHostDir([CallerFilePath] string p = "") => Path.GetDirectoryName(p)!;
 var schemasDir = Path.Combine(AppHostDir(), "schemas");
 
+// =====================================================================================
+// Topology
+// =====================================================================================
 var builder = DistributedApplication.CreateBuilder(args);
 
-var kafka = builder
-    .AddKafka("broker");
+var kafka = builder.AddKafka("broker");
 
-// Apicurio Registry is the only schema registry in this demo.
-// It serves two APIs on the same port:
-//   - native Apicurio API at /apis/registry/v2  (used by A1–A7 to expose globalId/contentId)
-//   - Confluent-compatible API at /apis/ccompat/v7  (used by producers/consumers, Kafka UI, and 01–99)
-// In-memory variant (ephemeral, no persistence).
+// Apicurio Registry (API only) — exposes both API surfaces on :8080
+//   ccompat   (/apis/ccompat/v7)  — used by Confluent SerDes, Kafka UI, and demo-flow commands
+//   native v2 (/apis/registry/v2) — used by the A1-A7 investigation commands
+//   native v3 (/apis/registry/v3) — used by the apicurio-ui SPA (same data as v2)
+// In 3.x the web UI is a SEPARATE container (apicurio-registry-ui) — see apicurioUi below.
 var apicurio = builder
     .AddContainer("apicurio", "quay.io/apicurio/apicurio-registry", "3.2.1")
-    // Confluent SDK's LookupSchema posts the embedded schema and expects canonical
-    // (parsed-form) comparison. Default ccompat mode hashes raw bytes, so producers
-    // with AutoRegisterSchemas=false fail with 40403 even after registering the same
-    // schema from a differently-formatted .avsc file.
+    // Apicurio's default ccompat hash mode hashes raw bytes, but Confluent SerDes
+    // sends canonical (parsed-form) bytes — leading to spurious 40403s when the
+    // file content differs only in whitespace from a previously registered schema.
     .WithEnvironment("APICURIO_CCOMPAT_USE_CANONICAL_HASH", "true")
     .WithHttpEndpoint(port: 8080, targetPort: 8080, name: "http")
     .WithExternalHttpEndpoints()
     .WaitFor(kafka);
 
 var apicurioEndpoint = apicurio.GetEndpoint("http");
-const string CcompatPath = "/apis/ccompat/v7";
 
-kafka.WithKafkaUI(kafkaUi =>
-{
-    kafkaUi
-        .WithEnvironment(ctx =>
-        {
-            ctx.EnvironmentVariables["KAFKA_CLUSTERS_0_SCHEMAREGISTRY"] =
-                ReferenceExpression.Create(
-                    $"http://apicurio:{apicurioEndpoint.Property(EndpointProperty.TargetPort)}{CcompatPath}");
-        })
-        .WaitFor(apicurio);
-});
+// Apicurio UI — separate Nginx-served SPA in 3.x. The image's entrypoint
+// templates /config.js from REGISTRY_API_URL at container startup. That URL
+// is consumed by the BROWSER (the SPA fetches the API directly), so it must
+// be the HOST-visible URL (localhost + Aspire's allocated host port), not
+// the docker-network hostname `apicurio.dev.internal:8080` that Aspire would
+// substitute by default. EndpointProperty.Port resolves to the host port.
+var apicurioUi = builder
+    .AddContainer("apicurio-ui", "quay.io/apicurio/apicurio-registry-ui", "3.2.1")
+    .WithEnvironment(ctx => ctx.EnvironmentVariables["REGISTRY_API_URL"] =
+        ReferenceExpression.Create(
+            $"http://localhost:{apicurioEndpoint.Property(EndpointProperty.Port)}/apis/registry/v3"))
+    .WithHttpEndpoint(port: 8888, targetPort: 8080, name: "http")
+    .WithExternalHttpEndpoints()
+    .WaitFor(apicurio)
+    .WithParentRelationship(apicurio);
 
-// --- demo-flow custom commands -----------------------------------------------
-// Numbered prefix keeps them in walking order in the Aspire dashboard.
-// Each one is the dashboard equivalent of a script under scripts/.
+// One-shot bootstrap sidecar: pin the registry's GLOBAL default compatibility to
+// BACKWARD so the demo behaves correctly regardless of click order. Per-subject
+// overrides (command 06 = FORWARD) still apply on top — the global default is
+// only the safety net for "clicked 03 before 01".
+var apicurioInit = builder
+    .AddContainer("apicurio-init", "curlimages/curl", "8.10.1")
+    .WithEntrypoint("/bin/sh")
+    .WithArgs("-c",
+        "until curl -sf http://apicurio:8080/apis/registry/v2/system/info >/dev/null 2>&1; do " +
+        "  echo waiting for apicurio...; sleep 1; " +
+        "done && " +
+        "curl -fsS -X PUT http://apicurio:8080/apis/ccompat/v7/config " +
+        "  -H 'Content-Type: application/vnd.schemaregistry.v1+json' " +
+        "  -d '{\"compatibility\":\"BACKWARD\"}' && echo")
+    .WaitFor(apicurio)
+    .WithParentRelationship(apicurio);
 
+// Wire Kafka UI to Apicurio's ccompat endpoint
+kafka.WithKafkaUI(ui => ui
+    .WithEnvironment(ctx => ctx.EnvironmentVariables["KAFKA_CLUSTERS_0_SCHEMAREGISTRY"] =
+        ReferenceExpression.Create(
+            $"http://apicurio:{apicurioEndpoint.Property(EndpointProperty.TargetPort)}{CcompatPath}"))
+    .WaitFor(apicurio));
+
+// =====================================================================================
+// HTTP plumbing — single helper that all commands route through
+// =====================================================================================
 var http = new HttpClient();
 
-async Task<ExecuteCommandResult> RegisterSchemaAsync(string version, ExecuteCommandContext ctx)
+string Ccompat(string subPath = "") => $"{apicurioEndpoint.Url}{CcompatPath}{subPath}";
+string Native(string subPath = "") => $"{apicurioEndpoint.Url}{NativePath}{subPath}";
+
+async Task<(HttpResponseMessage Resp, string Body)> SendAsync(
+    HttpMethod method, string url, string? jsonBody, string contentType,
+    ExecuteCommandContext ctx, params (string Key, string Value)[] headers)
 {
-    var file = Path.Combine(schemasDir, $"customer-upgraded-{version}.avsc");
-    if (!File.Exists(file))
-        return CommandResults.Failure($"schema file not found: {file}");
-
-    var schemaJson = await File.ReadAllTextAsync(file, ctx.CancellationToken);
-    var payload = JsonSerializer.Serialize(new { schema = schemaJson });
-    using var req = new HttpRequestMessage(
-        HttpMethod.Post,
-        $"{apicurioEndpoint.Url}{CcompatPath}/subjects/{Subject}/versions")
-    {
-        Content = new StringContent(payload, Encoding.UTF8, SchemaContentType)
-    };
-
+    using var req = new HttpRequestMessage(method, url);
+    if (jsonBody is not null)
+        req.Content = new StringContent(jsonBody, Encoding.UTF8, contentType);
+    foreach (var (k, v) in headers) req.Headers.Add(k, v);
     var resp = await http.SendAsync(req, ctx.CancellationToken);
     var body = await resp.Content.ReadAsStringAsync(ctx.CancellationToken);
-    return resp.IsSuccessStatusCode
-        ? CommandResults.Success()
-        : CommandResults.Failure($"HTTP {(int)resp.StatusCode}: {body}");
+    return (resp, body);
 }
 
-async Task<ExecuteCommandResult> SetCompatibilityAsync(string mode, ExecuteCommandContext ctx)
+// Aspire 13.3: CommandResults.Success(message, result, format) renders the result
+// as JSON in the dashboard's expandable command-result panel.
+static ExecuteCommandResult JsonResult(HttpResponseMessage resp, string body, string successMessage) =>
+    resp.IsSuccessStatusCode
+        ? CommandResults.Success(successMessage, body, CommandResultFormat.Json)
+        : CommandResults.Failure($"HTTP {(int)resp.StatusCode}", body, CommandResultFormat.Json);
+
+async Task<string?> ReadSchemaAsync(string fileName, ExecuteCommandContext ctx)
 {
-    var payload = JsonSerializer.Serialize(new { compatibility = mode });
-    using var req = new HttpRequestMessage(
-        HttpMethod.Put,
-        $"{apicurioEndpoint.Url}{CcompatPath}/config/{Subject}")
-    {
-        Content = new StringContent(payload, Encoding.UTF8, SchemaContentType)
-    };
-
-    var resp = await http.SendAsync(req, ctx.CancellationToken);
-    var body = await resp.Content.ReadAsStringAsync(ctx.CancellationToken);
-    return resp.IsSuccessStatusCode
-        ? CommandResults.Success()
-        : CommandResults.Failure($"HTTP {(int)resp.StatusCode}: {body}");
-}
-
-async Task<ExecuteCommandResult> CheckCompatibilityAsync(string version, ExecuteCommandContext ctx)
-{
-    var file = Path.Combine(schemasDir, $"customer-upgraded-{version}.avsc");
-    if (!File.Exists(file))
-        return CommandResults.Failure($"schema file not found: {file}");
-
-    var schemaJson = await File.ReadAllTextAsync(file, ctx.CancellationToken);
-    var payload = JsonSerializer.Serialize(new { schema = schemaJson });
-    using var req = new HttpRequestMessage(
-        HttpMethod.Post,
-        $"{apicurioEndpoint.Url}{CcompatPath}/compatibility/subjects/{Subject}/versions/latest")
-    {
-        Content = new StringContent(payload, Encoding.UTF8, SchemaContentType)
-    };
-
-    var resp = await http.SendAsync(req, ctx.CancellationToken);
-    var body = await resp.Content.ReadAsStringAsync(ctx.CancellationToken);
-    if (!resp.IsSuccessStatusCode)
-        return CommandResults.Failure($"HTTP {(int)resp.StatusCode}: {body}");
-
-    using var doc = JsonDocument.Parse(body);
-    var compatible = doc.RootElement.TryGetProperty("is_compatible", out var prop) && prop.GetBoolean();
-    return compatible
-        ? CommandResults.Success()
-        : CommandResults.Failure($"INCOMPATIBLE: {body}");
-}
-
-async Task<ExecuteCommandResult> ListSubjectsAsync(ExecuteCommandContext ctx)
-{
-    var resp = await http.GetAsync($"{apicurioEndpoint.Url}{CcompatPath}/subjects", ctx.CancellationToken);
-    var body = await resp.Content.ReadAsStringAsync(ctx.CancellationToken);
-    return resp.IsSuccessStatusCode
-        ? CommandResults.Success()
-        : CommandResults.Failure($"HTTP {(int)resp.StatusCode}: {body}");
+    var path = Path.Combine(schemasDir, fileName);
+    return File.Exists(path) ? await File.ReadAllTextAsync(path, ctx.CancellationToken) : null;
 }
 
 CommandOptions Opts(string description, string icon) => new()
 {
     Description = description,
     IconName = icon,
-    IconVariant = IconVariant.Regular
+    IconVariant = IconVariant.Regular,
 };
 
-async Task<ExecuteCommandResult> RegisterV1AndSetBackwardAsync(ExecuteCommandContext ctx)
+// =====================================================================================
+// Demo-flow commands — ccompat API
+// =====================================================================================
+async Task<ExecuteCommandResult> RegisterSchema(string version, ExecuteCommandContext ctx)
 {
-    var register = await RegisterSchemaAsync("v1", ctx);
-    if (register.ErrorMessage is not null)
-        return register;
-    // Apicurio ccompat does not enforce a default compat rule on new subjects, so
-    // 02b/03b would silently pass without this. Pin the subject to BACKWARD now so
-    // the rejection demo behaves as DEMO-FLOW.md describes.
-    return await SetCompatibilityAsync("BACKWARD", ctx);
+    var schema = await ReadSchemaAsync($"customer-upgraded-{version}.avsc", ctx);
+    if (schema is null) return CommandResults.Failure($"schema file not found: customer-upgraded-{version}.avsc");
+    var (resp, body) = await SendAsync(HttpMethod.Post, Ccompat($"/subjects/{Subject}/versions"),
+        JsonSerializer.Serialize(new { schema }), SchemaContentType, ctx);
+    return JsonResult(resp, body, $"Schema {version} registered");
 }
 
+async Task<ExecuteCommandResult> SetCompat(string mode, ExecuteCommandContext ctx)
+{
+    var (resp, body) = await SendAsync(HttpMethod.Put, Ccompat($"/config/{Subject}"),
+        JsonSerializer.Serialize(new { compatibility = mode }), SchemaContentType, ctx);
+    return JsonResult(resp, body, $"Compatibility = {mode}");
+}
+
+async Task<ExecuteCommandResult> CheckCompat(string version, ExecuteCommandContext ctx)
+{
+    var schema = await ReadSchemaAsync($"customer-upgraded-{version}.avsc", ctx);
+    if (schema is null) return CommandResults.Failure($"schema file not found: customer-upgraded-{version}.avsc");
+    var (resp, body) = await SendAsync(HttpMethod.Post,
+        Ccompat($"/compatibility/subjects/{Subject}/versions/latest"),
+        JsonSerializer.Serialize(new { schema }), SchemaContentType, ctx);
+    if (!resp.IsSuccessStatusCode)
+        return CommandResults.Failure($"HTTP {(int)resp.StatusCode}", body, CommandResultFormat.Json);
+    var compatible = JsonDocument.Parse(body).RootElement
+        .TryGetProperty("is_compatible", out var prop) && prop.GetBoolean();
+    return compatible
+        ? CommandResults.Success($"{version} is compatible", body, CommandResultFormat.Json)
+        : CommandResults.Failure($"{version} INCOMPATIBLE", body, CommandResultFormat.Json);
+}
+
+async Task<ExecuteCommandResult> ListSubjects(ExecuteCommandContext ctx)
+{
+    var (resp, body) = await SendAsync(HttpMethod.Get, Ccompat("/subjects"), null, SchemaContentType, ctx);
+    return JsonResult(resp, body, "Subjects");
+}
+
+// 01: register v1 + pin per-subject compat (the global rule already pinned by apicurio-init)
+async Task<ExecuteCommandResult> RegisterV1AndPinBackward(ExecuteCommandContext ctx)
+{
+    var register = await RegisterSchema("v1", ctx);
+    if (register.ErrorMessage is not null) return register;
+    return await SetCompat("BACKWARD", ctx);
+}
+
+// =====================================================================================
+// Apicurio investigation commands — native v2 API (globalId / contentId)
+// =====================================================================================
+async Task<ExecuteCommandResult> CreateArtifact(string artifactId, string schemaFile, ExecuteCommandContext ctx)
+{
+    var schema = await ReadSchemaAsync(schemaFile, ctx);
+    if (schema is null) return CommandResults.Failure($"schema file not found: {schemaFile}");
+    var (resp, body) = await SendAsync(HttpMethod.Post,
+        Native($"/groups/{ApicurioGroup}/artifacts"),
+        schema, "application/json", ctx,
+        ("X-Registry-ArtifactId", artifactId),
+        ("X-Registry-ArtifactType", "AVRO"));
+    return JsonResult(resp, body, $"Created artifact '{artifactId}'");
+}
+
+async Task<ExecuteCommandResult> AddArtifactVersion(string artifactId, string schemaFile, ExecuteCommandContext ctx)
+{
+    var schema = await ReadSchemaAsync(schemaFile, ctx);
+    if (schema is null) return CommandResults.Failure($"schema file not found: {schemaFile}");
+    var (resp, body) = await SendAsync(HttpMethod.Post,
+        Native($"/groups/{ApicurioGroup}/artifacts/{artifactId}/versions"),
+        schema, "application/json", ctx, ("X-Registry-ArtifactType", "AVRO"));
+    return JsonResult(resp, body, $"Added version to '{artifactId}'");
+}
+
+async Task<ExecuteCommandResult> GetByGlobalId(int id, ExecuteCommandContext ctx)
+{
+    var (resp, body) = await SendAsync(HttpMethod.Get, Native($"/ids/globalIds/{id}"), null, "application/json", ctx);
+    return JsonResult(resp, body, $"globalId {id}");
+}
+
+async Task<ExecuteCommandResult> GetByContentId(int id, ExecuteCommandContext ctx)
+{
+    var (resp, body) = await SendAsync(HttpMethod.Get, Native($"/ids/contentIds/{id}"), null, "application/json", ctx);
+    return JsonResult(resp, body, $"contentId {id}");
+}
+
+async Task<ExecuteCommandResult> ListArtifacts(ExecuteCommandContext ctx)
+{
+    var (resp, body) = await SendAsync(HttpMethod.Get, Native("/search/artifacts"), null, "application/json", ctx);
+    return JsonResult(resp, body, "Artifacts");
+}
+
+// =====================================================================================
+// Wire commands to resources
+// =====================================================================================
+// Demo narrative:
+//   01            register v1                 (baseline)
+//   02 / 03       try v2-bad                  → registry rejects (breaks v1 contract)
+//   04 / 05       try v2                      → registry accepts (non-breaking evolution)
+//   06            switch to FORWARD compat
+//   07 / 08       try v3                      → producer-first evolution
+//   09            reset to BACKWARD
+//   99            list subjects               (sanity check)
+// Both v2-bad and v2 are evaluated against v1 — the baseline — because v2 isn't
+// registered until step 05. After 05, "latest" becomes v2 and v3 compares to it.
 apicurio
     .WithCommand("01-register-v1", "01 · Register schema v1 (baseline)",
-        RegisterV1AndSetBackwardAsync,
-        Opts("POST schemas/customer-upgraded-v1.avsc → /subjects/customer-upgraded-value/versions, then PUT compatibility=BACKWARD on the subject so the rejection demo (02b/03b) is enforced.", "DatabaseArrowUp"))
-    .WithCommand("02-check-compat-v2", "02 · Check v2 compatibility (BACKWARD)",
-        ctx => CheckCompatibilityAsync("v2", ctx),
-        Opts("POST v2 to /compatibility/subjects/.../versions/latest under current mode (BACKWARD). Fails the command if is_compatible=false.", "Checkmark"))
-    .WithCommand("02b-check-compat-v2-bad", "02b · Check v2-bad compatibility (BACKWARD) — should FAIL",
-        ctx => CheckCompatibilityAsync("v2-bad", ctx),
-        Opts("Posts v2-bad (Region is required with no default) under BACKWARD. Expected: is_compatible=false — this is what BACKWARD forbids: adding a required field.", "DismissCircle"))
-    .WithCommand("03-register-v2", "03 · Register schema v2",
-        ctx => RegisterSchemaAsync("v2", ctx),
-        Opts("Adds Region as nullable union with default null — BACKWARD-compatible with v1. Run 02 first.", "DatabaseArrowUp"))
-    .WithCommand("03b-try-register-v2-bad", "03b · Try to register v2-bad — should FAIL",
-        ctx => RegisterSchemaAsync("v2-bad", ctx),
-        Opts("Tries to POST v2-bad to /subjects/.../versions. Registry enforces compat → expect HTTP 409 Conflict.", "DismissCircle"))
-    .WithCommand("04-set-compat-forward", "04 · Set compatibility = FORWARD",
-        ctx => SetCompatibilityAsync("FORWARD", ctx),
-        Opts("PUT compatibility=FORWARD on subject. Switches the rule before the producer-first hop.", "ArrowSync"))
-    .WithCommand("05-check-compat-v3", "05 · Check v3 compatibility (FORWARD)",
-        ctx => CheckCompatibilityAsync("v3", ctx),
-        Opts("Verifies v3 is FORWARD-compatible with v2 (latest). Fails the command if not.", "Checkmark"))
-    .WithCommand("06-register-v3", "06 · Register schema v3",
-        ctx => RegisterSchemaAsync("v3", ctx),
-        Opts("Adds LoyaltyPoints with default 0 — FORWARD-compatible with v2. Run 05 first.", "DatabaseArrowUp"))
-    .WithCommand("07-reset-compat-backward", "07 · Reset compatibility = BACKWARD",
-        ctx => SetCompatibilityAsync("BACKWARD", ctx),
+        RegisterV1AndPinBackward,
+        Opts("Registers v1 + pins per-subject compat=BACKWARD. Run first.", "DatabaseArrowUp"))
+    .WithCommand("02-check-v2-bad", "02 · Check v2-bad compatibility (vs v1) — should FAIL",
+        ctx => CheckCompat("v2-bad", ctx),
+        Opts("v2-bad makes Region required with no default — breaks v1's contract. Expect: is_compatible=false.",
+            "DismissCircle"))
+    .WithCommand("03-register-v2-bad", "03 · Try to register v2-bad — should FAIL",
+        ctx => RegisterSchema("v2-bad", ctx),
+        Opts("Registry enforces BACKWARD against v1 → expect HTTP 409 Conflict.", "DismissCircle"))
+    .WithCommand("04-check-v2", "04 · Check v2 compatibility (vs v1)",
+        ctx => CheckCompat("v2", ctx),
+        Opts("v2 adds Region as nullable union, default null — non-breaking. Expect: is_compatible=true.", "Checkmark"))
+    .WithCommand("05-register-v2", "05 · Register schema v2",
+        ctx => RegisterSchema("v2", ctx),
+        Opts("BACKWARD-compatible evolution of v1. After this, latest = v2.", "DatabaseArrowUp"))
+    .WithCommand("06-set-forward", "06 · Set compatibility = FORWARD",
+        ctx => SetCompat("FORWARD", ctx),
+        Opts("PUT compatibility=FORWARD on subject — switches the rule before the producer-first hop.", "ArrowSync"))
+    .WithCommand("07-check-v3", "07 · Check v3 compatibility (vs v2)",
+        ctx => CheckCompat("v3", ctx),
+        Opts("Verifies v3 is FORWARD-compatible with v2 (latest).", "Checkmark"))
+    .WithCommand("08-register-v3", "08 · Register schema v3",
+        ctx => RegisterSchema("v3", ctx),
+        Opts("v3 adds LoyaltyPoints with default 0 — FORWARD-compatible with v2.", "DatabaseArrowUp"))
+    .WithCommand("09-reset-backward", "09 · Reset compatibility = BACKWARD",
+        ctx => SetCompat("BACKWARD", ctx),
         Opts("Restores subject to BACKWARD for the next clean run.", "ArrowReset"))
     .WithCommand("99-list-subjects", "99 · List subjects",
-        ListSubjectsAsync,
-        Opts("GET /subjects — quick sanity check. Empty array = clean registry.", "List"));
+        ListSubjects,
+        Opts("GET /subjects — quick sanity check.", "List"));
 
-// --- Apicurio Registry: globalId vs contentId investigation -----------------
-// These commands drive registrations chosen to expose the two IDs side-by-side:
-//   A1 register foo v1                 -> globalId=1, contentId=1
-//   A2 add foo version with same bytes -> globalId=2, contentId=1 (shared)
-//   A3 register bar with same bytes    -> globalId=3, contentId=1 (shared across artifacts)
-//   A4 add foo version with v2 bytes   -> globalId=4, contentId=2 (new content)
-// Each command writes the registry's full JSON response to the AppHost stdout
-// so you can read globalId/contentId/version in the terminal running `aspire run`.
-const string ApicurioGroup = "default";
-const string ApicurioFooArtifact = "customer-foo";
-const string ApicurioBarArtifact = "customer-bar";
+// Synthetic resource that hosts the A-commands as a separate dashboard menu,
+// nested under apicurio. Has no lifecycle, no endpoints — just a name + parent.
+var apicurioInvestigation = builder
+    .AddResource(new ApicurioInvestigationResource("apicurio-investigation"))
+    .WithParentRelationship(apicurio);
 
-void EmitApicurioResponse(string label, string body) =>
-    Console.WriteLine($"\n--- [apicurio] {label} ---\n{body}\n");
-
-async Task<ExecuteCommandResult> ApicurioCreateArtifactAsync(string artifactId, string schemaFile, ExecuteCommandContext ctx)
-{
-    var path = Path.Combine(schemasDir, schemaFile);
-    if (!File.Exists(path))
-        return CommandResults.Failure($"schema file not found: {path}");
-
-    var body = await File.ReadAllTextAsync(path, ctx.CancellationToken);
-    using var req = new HttpRequestMessage(
-        HttpMethod.Post,
-        $"{apicurioEndpoint.Url}/apis/registry/v2/groups/{ApicurioGroup}/artifacts")
-    {
-        Content = new StringContent(body, Encoding.UTF8, "application/json")
-    };
-    req.Headers.Add("X-Registry-ArtifactId", artifactId);
-    req.Headers.Add("X-Registry-ArtifactType", "AVRO");
-
-    var resp = await http.SendAsync(req, ctx.CancellationToken);
-    var respBody = await resp.Content.ReadAsStringAsync(ctx.CancellationToken);
-    EmitApicurioResponse($"create artifact {artifactId} from {schemaFile}", respBody);
-    return resp.IsSuccessStatusCode
-        ? CommandResults.Success()
-        : CommandResults.Failure($"HTTP {(int)resp.StatusCode}: {respBody}");
-}
-
-async Task<ExecuteCommandResult> ApicurioCreateVersionAsync(string artifactId, string schemaFile, ExecuteCommandContext ctx)
-{
-    var path = Path.Combine(schemasDir, schemaFile);
-    if (!File.Exists(path))
-        return CommandResults.Failure($"schema file not found: {path}");
-
-    var body = await File.ReadAllTextAsync(path, ctx.CancellationToken);
-    using var req = new HttpRequestMessage(
-        HttpMethod.Post,
-        $"{apicurioEndpoint.Url}/apis/registry/v2/groups/{ApicurioGroup}/artifacts/{artifactId}/versions")
-    {
-        Content = new StringContent(body, Encoding.UTF8, "application/json")
-    };
-    req.Headers.Add("X-Registry-ArtifactType", "AVRO");
-
-    var resp = await http.SendAsync(req, ctx.CancellationToken);
-    var respBody = await resp.Content.ReadAsStringAsync(ctx.CancellationToken);
-    EmitApicurioResponse($"create version of {artifactId} from {schemaFile}", respBody);
-    return resp.IsSuccessStatusCode
-        ? CommandResults.Success()
-        : CommandResults.Failure($"HTTP {(int)resp.StatusCode}: {respBody}");
-}
-
-async Task<ExecuteCommandResult> ApicurioGetByGlobalIdAsync(int id, ExecuteCommandContext ctx)
-{
-    var resp = await http.GetAsync(
-        $"{apicurioEndpoint.Url}/apis/registry/v2/ids/globalIds/{id}",
-        ctx.CancellationToken);
-    var respBody = await resp.Content.ReadAsStringAsync(ctx.CancellationToken);
-    EmitApicurioResponse($"GET /ids/globalIds/{id}", respBody);
-    return resp.IsSuccessStatusCode
-        ? CommandResults.Success()
-        : CommandResults.Failure($"HTTP {(int)resp.StatusCode}: {respBody}");
-}
-
-async Task<ExecuteCommandResult> ApicurioGetByContentIdAsync(int id, ExecuteCommandContext ctx)
-{
-    var resp = await http.GetAsync(
-        $"{apicurioEndpoint.Url}/apis/registry/v2/ids/contentIds/{id}",
-        ctx.CancellationToken);
-    var respBody = await resp.Content.ReadAsStringAsync(ctx.CancellationToken);
-    EmitApicurioResponse($"GET /ids/contentIds/{id}", respBody);
-    return resp.IsSuccessStatusCode
-        ? CommandResults.Success()
-        : CommandResults.Failure($"HTTP {(int)resp.StatusCode}: {respBody}");
-}
-
-async Task<ExecuteCommandResult> ApicurioListArtifactsAsync(ExecuteCommandContext ctx)
-{
-    var resp = await http.GetAsync(
-        $"{apicurioEndpoint.Url}/apis/registry/v2/search/artifacts",
-        ctx.CancellationToken);
-    var respBody = await resp.Content.ReadAsStringAsync(ctx.CancellationToken);
-    EmitApicurioResponse("GET /search/artifacts", respBody);
-    return resp.IsSuccessStatusCode
-        ? CommandResults.Success()
-        : CommandResults.Failure($"HTTP {(int)resp.StatusCode}: {respBody}");
-}
-
-apicurio
-    .WithCommand("A1-create-foo-v1", "A1 · Create artifact customer-foo from v1.avsc",
-        ctx => ApicurioCreateArtifactAsync(ApicurioFooArtifact, "customer-upgraded-v1.avsc", ctx),
-        Opts("POST /groups/default/artifacts (X-Registry-ArtifactId=customer-foo). Expect: globalId=1, contentId=1.", "DatabaseArrowUp"))
-    .WithCommand("A2-add-foo-v1-dup", "A2 · Add foo version with SAME bytes",
-        ctx => ApicurioCreateVersionAsync(ApicurioFooArtifact, "customer-upgraded-v1.avsc", ctx),
-        Opts("POST .../customer-foo/versions with v1.avsc again. Expect: globalId=2, contentId=1 (shared with A1 — content dedup).", "DatabaseArrowUp"))
-    .WithCommand("A3-create-bar-v1", "A3 · Create artifact customer-bar with SAME bytes",
-        ctx => ApicurioCreateArtifactAsync(ApicurioBarArtifact, "customer-upgraded-v1.avsc", ctx),
-        Opts("POST /groups/default/artifacts (X-Registry-ArtifactId=customer-bar) with v1.avsc. Expect: globalId=3, contentId=1 (still shared across artifacts).", "DatabaseArrowUp"))
-    .WithCommand("A4-add-foo-v2", "A4 · Add foo version with v2.avsc",
-        ctx => ApicurioCreateVersionAsync(ApicurioFooArtifact, "customer-upgraded-v2.avsc", ctx),
-        Opts("POST .../customer-foo/versions with v2.avsc (different content). Expect: globalId=4, contentId=2 (new contentId).", "DatabaseArrowUp"))
-    .WithCommand("A5-get-by-globalid-3", "A5 · GET /ids/globalIds/3 (= bar v1)",
-        ctx => ApicurioGetByGlobalIdAsync(3, ctx),
-        Opts("globalId resolves a specific (artifact, version) tuple — here, customer-bar v1 from A3.", "ArrowDownload"))
-    .WithCommand("A6-get-by-contentid-1", "A6 · GET /ids/contentIds/1 (shared content)",
-        ctx => ApicurioGetByContentIdAsync(1, ctx),
-        Opts("contentId resolves the bytes — the v1 schema content shared by A1, A2, and A3.", "ArrowDownload"))
+// Investigation flow:
+//   A1   foo v1                            → globalId=1, contentId=1
+//   A2   foo v1 (dup bytes)                → globalId=2, contentId=1
+//   A3   bar v1                            → globalId=3, contentId=1 (shared across artifacts)
+//   A3b  promoted v1 (separate file)       → globalId=4, contentId=1 (separate file, same canonical content)
+//   A4   foo v2                            → globalId=5, contentId=2 (different bytes)
+apicurioInvestigation
+    .WithCommand("A1-foo-v1", "A1 · Create customer-foo from v1.avsc",
+        ctx => CreateArtifact(ApicurioFooArtifact, "customer-upgraded-v1.avsc", ctx),
+        Opts("Expect: globalId=1, contentId=1.", "DatabaseArrowUp"))
+    .WithCommand("A2-foo-v1-dup", "A2 · Add foo version with SAME bytes",
+        ctx => AddArtifactVersion(ApicurioFooArtifact, "customer-upgraded-v1.avsc", ctx),
+        Opts("Expect: globalId=2, contentId=1 (shared with A1 — content dedup).", "DatabaseArrowUp"))
+    .WithCommand("A3-bar-v1", "A3 · Create customer-bar with SAME bytes",
+        ctx => CreateArtifact(ApicurioBarArtifact, "customer-upgraded-v1.avsc", ctx),
+        Opts("Expect: globalId=3, contentId=1 (shared across artifacts).", "DatabaseArrowUp"))
+    .WithCommand("A3b-promoted-v1", "A3b · Create customer-promoted from a SEPARATE FILE",
+        ctx => CreateArtifact(ApicurioPromotedArtifact, "customer-promoted-v1.avsc", ctx),
+        Opts("Different file, same canonical content. Expect: globalId=4, contentId=1.", "DatabaseArrowUp"))
+    .WithCommand("A4-foo-v2", "A4 · Add foo version with v2.avsc",
+        ctx => AddArtifactVersion(ApicurioFooArtifact, "customer-upgraded-v2.avsc", ctx),
+        Opts("Different content. Expect: globalId=5, contentId=2.", "DatabaseArrowUp"))
+    .WithCommand("A5-globalid-3", "A5 · GET /ids/globalIds/3 (= bar v1)",
+        ctx => GetByGlobalId(3, ctx),
+        Opts("globalId resolves a (artifact, version) tuple — bar v1 from A3.", "ArrowDownload"))
+    .WithCommand("A6-contentid-1", "A6 · GET /ids/contentIds/1 (shared content)",
+        ctx => GetByContentId(1, ctx),
+        Opts("contentId resolves the bytes shared by A1, A2, A3, and A3b.", "ArrowDownload"))
     .WithCommand("A7-list-artifacts", "A7 · List Apicurio artifacts",
-        ApicurioListArtifactsAsync,
-        Opts("GET /apis/registry/v2/search/artifacts — both customer-foo and customer-bar should appear.", "List"));
+        ListArtifacts,
+        Opts("GET /search/artifacts — foo, bar, and promoted should all appear.", "List"));
 
+// =====================================================================================
+// Producer / consumer apps (all .WithExplicitStart() — driven from the dashboard)
+// =====================================================================================
 void AddApp(string name, string file) =>
     builder.AddCSharpApp(name, file)
         .WithReference(kafka).WaitFor(kafka)
-        .WithEnvironment(ctx =>
-        {
-            ctx.EnvironmentVariables["SchemaRegistry__Url"] =
-                ReferenceExpression.Create($"{apicurioEndpoint}{CcompatPath}");
-        })
-        .WaitFor(apicurio)
+        .WaitForCompletion(apicurioInit)
+        .WithEnvironment(ctx => ctx.EnvironmentVariables["SchemaRegistry__Url"] =
+            ReferenceExpression.Create($"{apicurioEndpoint}{CcompatPath}"))
         .WithExplicitStart();
 
 AddApp("producer-v1", "ProducerV1.cs");
@@ -324,3 +326,11 @@ AddApp("consumer-v2", "ConsumerV2.cs");
 AddApp("consumer-v3", "ConsumerV3.cs");
 
 builder.Build().Run();
+
+// =====================================================================================
+// Types
+// =====================================================================================
+// Synthetic resource — exists only to host the A1-A7 investigation commands in
+// a separate dashboard menu. No lifecycle, no endpoints, no annotations beyond
+// the parent relationship.
+sealed class ApicurioInvestigationResource(string name) : Resource(name);

@@ -68,7 +68,7 @@ namespace Contracts
             "{\"name\":\"CustomerId\",\"type\":\"string\"}," +
             "{\"name\":\"UpgradedAt\",\"type\":\"long\"}," +
             "{\"name\":\"Tier\",\"type\":\"string\"}," +
-            "{\"name\":\"LoyaltyPoints\",\"type\":\"long\",\"default\":0}]}");
+            "{\"name\":\"LoyaltyPoints\",\"type\":\"long\"}]}");
 
         public virtual global::Avro.Schema Schema => _SCHEMA;
 
