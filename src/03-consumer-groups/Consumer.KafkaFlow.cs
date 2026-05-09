@@ -10,8 +10,6 @@ using KafkaFlow.Serializer;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
-if (Environment.GetEnvironmentVariable("WARMUP") == "1") { Console.WriteLine("warmup complete."); return; }
-
 var bootstrap = Environment.GetEnvironmentVariable("ConnectionStrings__kafka")
     ?? throw new InvalidOperationException("ConnectionStrings__kafka env var is not set — run under the Aspire orchestrator.");
 

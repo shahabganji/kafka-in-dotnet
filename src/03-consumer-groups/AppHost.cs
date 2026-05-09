@@ -1,6 +1,6 @@
-#:sdk Aspire.AppHost.Sdk@13.2.2
-#:package Aspire.Hosting.AppHost@13.2.2
-#:package Aspire.Hosting.Kafka@13.2.2
+#:sdk Aspire.AppHost.Sdk@13.3.0
+#:package Aspire.Hosting.AppHost@13.3.0
+#:package Aspire.Hosting.Kafka@13.3.0
 
 #pragma warning disable ASPIRECSHARPAPPS001
 
@@ -24,35 +24,14 @@ builder.AddCSharpApp("producer", "Producer.cs")
     .WithReference(kafka)
     .WaitForCompletion(topicInit);
 
-// Replicated consumers are launched via AddExecutable (`dotnet run --file <…>.cs`) instead
-// of AddCSharpApp + WithReplicas. AddCSharpApp injects `--no-cache` which forces every
-// replica to rebuild on launch; that triggers a CS2012 race on the shared runfile build
-// outputs. Plain `dotnet run` shares the cached build across replicas — but only after
-// the cache exists, so we run a one-shot warmup with WARMUP=1 first to populate it.
-var workingDir = builder.AppHostDirectory;
+builder.AddCSharpApp("consumer-confluent", "Consumer.Confluent.cs")
+    .WithReference(kafka)
+    .WaitForCompletion(topicInit)
+    .WithReplicas(3);
 
-var confluentWarmup = builder.AddExecutable(
-        "consumer-confluent-warmup", "dotnet", workingDir, "run", "--file", "Consumer.Confluent.cs")
-    .WithEnvironment("WARMUP", "1")
-    .WaitForCompletion(topicInit);
-
-var kafkaflowWarmup = builder.AddExecutable(
-        "consumer-kafkaflow-warmup", "dotnet", workingDir, "run", "--file", "Consumer.KafkaFlow.cs")
-    .WithEnvironment("WARMUP", "1")
-    .WaitForCompletion(topicInit);
-
-for (var i = 1; i <= 3; i++)
-{
-    builder.AddExecutable($"consumer-confluent-{i}", "dotnet", workingDir, "run", "--file", "Consumer.Confluent.cs")
-        .WithReference(kafka)
-        .WaitForCompletion(confluentWarmup);
-}
-
-for (var i = 1; i <= 2; i++)
-{
-    builder.AddExecutable($"consumer-kafkaflow-{i}", "dotnet", workingDir, "run", "--file", "Consumer.KafkaFlow.cs")
-        .WithReference(kafka)
-        .WaitForCompletion(kafkaflowWarmup);
-}
+builder.AddCSharpApp("consumer-kafkaflow", "Consumer.KafkaFlow.cs")
+    .WithReference(kafka)
+    .WaitForCompletion(topicInit)
+    .WithReplicas(2);
 
 builder.Build().Run();

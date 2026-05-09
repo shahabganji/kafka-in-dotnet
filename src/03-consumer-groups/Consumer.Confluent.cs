@@ -2,8 +2,6 @@
 
 using Confluent.Kafka;
 
-if (Environment.GetEnvironmentVariable("WARMUP") == "1") { Console.WriteLine("warmup complete."); return; }
-
 var bootstrap = Environment.GetEnvironmentVariable("ConnectionStrings__kafka")
     ?? throw new InvalidOperationException("ConnectionStrings__kafka env var is not set — run under the Aspire orchestrator.");
 
@@ -14,7 +12,8 @@ var config = new ConsumerConfig
     BootstrapServers = bootstrap,
     GroupId = "orders-confluent",
     ClientId = instance,
-    EnableAutoCommit = true,
+    EnableAutoCommit = false,
+    // EnableAutoOffsetStore = false, // no-op when EnableAutoCommit = false (the auto-commit timer is what reads the stored-offsets table)
     AutoOffsetReset = AutoOffsetReset.Earliest,
 };
 
@@ -38,6 +37,8 @@ try
     {
         var result = consumer.Consume(cts.Token);
         Console.WriteLine($"[{instance}] <- p{result.Partition.Value}@{result.Offset.Value} key={result.Message.Key} value={result.Message.Value}");
+        
+        // consumer.StoreOffset(result);   // no-op when committing per-message via Commit(result); only relevant when EnableAutoCommit = true + EnableAutoOffsetStore = false
         consumer.Commit(result);
     }
 }

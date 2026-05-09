@@ -5,13 +5,15 @@
 using System.Text.Json;
 using Confluent.Kafka;
 
+using var cts = new CancellationTokenSource();
+Console.CancelKeyPress += (_, e) => { e.Cancel = true; cts.Cancel(); };
+
 var bootstrap = Environment.GetEnvironmentVariable("ConnectionStrings__kafka")
     ?? throw new InvalidOperationException("ConnectionStrings__kafka env var is not set — run under the Aspire orchestrator.");
 
 using var producer = new ProducerBuilder<string, string>(new ProducerConfig { BootstrapServers = bootstrap }).Build();
 
-using var cts = new CancellationTokenSource();
-Console.CancelKeyPress += (_, e) => { e.Cancel = true; cts.Cancel(); };
+
 
 const string topic = "orders";
 string[] customers =
