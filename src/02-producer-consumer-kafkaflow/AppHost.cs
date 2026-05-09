@@ -1,6 +1,6 @@
-#:sdk Aspire.AppHost.Sdk@13.2.2
-#:package Aspire.Hosting.AppHost@13.2.2
-#:package Aspire.Hosting.Kafka@13.2.2
+#:sdk Aspire.AppHost.Sdk@13.3.0
+#:package Aspire.Hosting.AppHost@13.3.0
+#:package Aspire.Hosting.Kafka@13.3.0
 
 #pragma warning disable ASPIRECSHARPAPPS001
 

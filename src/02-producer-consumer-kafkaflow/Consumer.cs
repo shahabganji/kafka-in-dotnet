@@ -11,7 +11,8 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
 var bootstrap = Environment.GetEnvironmentVariable("ConnectionStrings__kafka")
-    ?? throw new InvalidOperationException("ConnectionStrings__kafka env var is not set — run under the Aspire orchestrator.");
+                ?? throw new InvalidOperationException(
+                    "ConnectionStrings__kafka env var is not set — run under the Aspire orchestrator.");
 
 var builder = Host.CreateApplicationBuilder(args);
 
@@ -37,8 +38,14 @@ var app = builder.Build();
 var bus = app.Services.CreateKafkaBus();
 await bus.StartAsync();
 
-try { await app.RunAsync(); }
-finally { await bus.StopAsync(); }
+try
+{
+    await app.RunAsync();
+}
+finally
+{
+    await bus.StopAsync();
+}
 
 
 public sealed record HelloMessage(int Counter, string Text, DateTimeOffset At);

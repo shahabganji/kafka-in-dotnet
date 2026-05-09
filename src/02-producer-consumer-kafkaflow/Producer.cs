@@ -4,15 +4,18 @@
 #:package Microsoft.Extensions.Hosting@10.0.0
 #:property JsonSerializerIsReflectionEnabledByDefault=true
 
+using Confluent.Kafka;
 using KafkaFlow;
 using KafkaFlow.Producers;
 using KafkaFlow.Serializer;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using Acks = KafkaFlow.Acks;
 
 var bootstrap = Environment.GetEnvironmentVariable("ConnectionStrings__kafka")
-    ?? throw new InvalidOperationException("ConnectionStrings__kafka env var is not set — run under the Aspire orchestrator.");
+                ?? throw new InvalidOperationException(
+                    "ConnectionStrings__kafka env var is not set — run under the Aspire orchestrator.");
 
 var builder = Host.CreateApplicationBuilder(args);
 
@@ -24,6 +27,14 @@ builder.Services.AddKafka(kafka => kafka
         .AddProducer("hello-world-producer", producer => producer
             .DefaultTopic("hello-world")
             .WithAcks(Acks.All)
+            .WithLingerMs(5)
+            .WithProducerConfig(new ProducerConfig
+            {
+                BatchSize = 1_048_576, // 1 MiB
+                BatchNumMessages = 10_000,
+                CompressionType = CompressionType.Lz4,
+                EnableIdempotence = true, // requires Acks.All
+            })
             .AddMiddlewares(m => m.AddSerializer<JsonCoreSerializer>()))));
 
 builder.Services.AddHostedService<ProducerLoop>();
@@ -33,8 +44,14 @@ var app = builder.Build();
 var bus = app.Services.CreateKafkaBus();
 await bus.StartAsync();
 
-try { await app.RunAsync(); }
-finally { await bus.StopAsync(); }
+try
+{
+    await app.RunAsync();
+}
+finally
+{
+    await bus.StopAsync();
+}
 
 public sealed record HelloMessage(int Counter, string Text, DateTimeOffset At);
 
@@ -61,8 +78,14 @@ public sealed class ProducerLoop(
 
             counter++;
 
-            try { await Task.Delay(TimeSpan.FromSeconds(1), stoppingToken); }
-            catch (OperationCanceledException) { break; }
+            try
+            {
+                await Task.Delay(TimeSpan.FromSeconds(1), stoppingToken);
+            }
+            catch (OperationCanceledException)
+            {
+                break;
+            }
         }
 
         log.LogInformation("producer stopped.");
