@@ -1,6 +1,6 @@
 # 04 — Schema Registry + Schema Evolution (Avro)
 
-**Aspire stack:** Kafka + Apicurio Registry (ccompat mode) + Apicurio UI + Kafka UI + Aspire Dashboard.
+**Aspire stack:** Kafka + Apicurio Registry (ccompat mode) + Apicurio UI + Kafka UI + two one-shot sidecars (`topic-init`, `apicurio-init`) + Aspire Dashboard.
 
 Examples 01–03 agreed on the wire shape by convention — producer and consumer happened to use compatible types. That doesn't survive past one team or one deployment. This example puts a **schema registry** between the two, uses **Avro** as the format, and walks the `customer-upgraded` topic through three concrete schema versions so the audience can *see* backward- and forward-compatibility in action.
 
@@ -162,6 +162,92 @@ In the dashboard, the `apicurio-ui` resource has its own clickable endpoint URL 
 
 A one-shot `curlimages/curl` container waits for Apicurio's API to be reachable, then PUTs `compatibility=BACKWARD` to `/apis/ccompat/v7/config` (the **global** default). Without this, Apicurio's global default is `NONE` — if the demo presenter clicks `03 · Try to register v2-bad` before clicking `01`, no rule is enforced and the bad schema slips through. With the global default pinned, even out-of-order clicks get the rejection. Per-subject overrides (command `06 · Set compatibility = FORWARD`) still work normally — they layer on top of the global default.
 
+Nested under `apicurio` in the dashboard via `WithParentRelationship(apicurio)` so it's visible as a child resource that ran-and-exited.
+
+### `topic-init` sidecar — `customer-upgraded` with 2 partitions, before any producer
+
+By default Kafka's `auto.create.topics.enable` creates a topic on first publish with `num.partitions=1`. That's a problem for this demo: with only one consumer instance ever active per partition, you can't show the realistic "rolling upgrade with `consumer-v1` and `consumer-v2` in the same group sharing partition load." A second one-shot sidecar fixes that:
+
+```csharp
+var topicInit = builder
+    .AddContainer("topic-init", "confluentinc/confluent-local", "8.1.1")
+    .WithEntrypoint("/bin/bash")
+    .WithArgs("-c",
+        "until kafka-topics --bootstrap-server broker:9093 --list >/dev/null 2>&1; do sleep 1; done && " +
+        "kafka-topics --bootstrap-server broker:9093 --create --if-not-exists " +
+        "  --topic customer-upgraded --partitions 2 --replication-factor 1 && " +
+        "kafka-topics --bootstrap-server broker:9093 --describe --topic customer-upgraded")
+    .WaitFor(kafka)
+    .WithParentRelationship(kafka);
+```
+
+`AddApp` chains `.WaitForCompletion(topicInit)` so every producer/consumer blocks at start until the topic exists with the right partition count. Idempotent (`--if-not-exists`), nested under `broker` in the dashboard alongside `kafka-ui`.
+
+### Single consumer group across all versions — the realistic rolling-upgrade pattern
+
+`ConsumerV1.cs`, `ConsumerV2.cs`, and `ConsumerV3.cs` all use the same `GroupId = "customer-upgraded-consumer"`. That's deliberate — in production you don't change the group id when you upgrade your consumers; doing so would reset all the committed offsets and reprocess history. Sharing the group means:
+
+- During a rolling upgrade, a `consumer-v1` and a `consumer-v2` instance are members of the same group simultaneously. The broker assigns each one some of the topic's partitions. v1-flavored messages on a v1's partition decode normally; v2-flavored messages on a v2's partition decode normally; the wrong-path crashes happen only when a v1 instance ends up reading a v2-flavored message (or vice versa) on a partition it owns.
+- The 2-partition topic created by `topic-init` lets two consumer instances share work concurrently — the natural shape of a rolling upgrade.
+- Stop one instance → broker rebalances → survivor takes over its partition. With cooperative-sticky (see below), only the moving partitions are revoked.
+
+### Consumer ergonomics for live demos — five small tweaks that matter
+
+Out of the box, the standard `Confluent.Kafka` consume loop has rough edges that are invisible in unit tests but glaring during a live talk. Each consumer file has five additive tweaks targeting these:
+
+```csharp
+// 1. Force AutoFlush stdout. Default is block-buffered when stdout is redirected
+//    to a pipe (which Aspire/DCP does). The synchronous Consume() loop never yields
+//    long enough for the runtime to flush, so log lines disappear into a 4 KB buffer
+//    and the audience watches a "frozen" consumer until the process exits.
+Console.SetOut(new StreamWriter(Console.OpenStandardOutput()) { AutoFlush = true });
+
+// 2. Handle SIGTERM (Aspire's "Stop" signal). Without this, the .NET runtime kills
+//    the process WITHOUT running the finally block — so consumer.Close() never
+//    sends LeaveGroup, and the broker waits the full SessionTimeoutMs before
+//    rebalancing. Click "Stop" in the dashboard goes from ~45 s to ~50 ms.
+using var sigTerm = PosixSignalRegistration.Create(PosixSignal.SIGTERM, ctx =>
+{
+    ctx.Cancel = true;
+    cts.Cancel();
+});
+
+var config = new ConsumerConfig
+{
+    BootstrapServers           = bootstrap,
+    GroupId                    = "customer-upgraded-consumer",
+    EnableAutoCommit           = false,
+    AutoOffsetReset            = AutoOffsetReset.Earliest,
+    // 3. Cooperative-sticky rebalancing. Each rebalance only revokes the
+    //    partitions that need to move, instead of the eager "stop the world"
+    //    style that pauses every consumer in the group simultaneously.
+    PartitionAssignmentStrategy = PartitionAssignmentStrategy.CooperativeSticky,
+    // 4. Defense-in-depth for SIGKILL / OOM / panic — anywhere the SIGTERM
+    //    path can't run. Drops the worst-case detection from 45 s to ~6 s.
+    SessionTimeoutMs           = 6000,    // default 45000
+    HeartbeatIntervalMs        = 2000,    // must be < SessionTimeoutMs / 3
+};
+
+// 5. Tolerate the rebalance race on commit. Two back-to-back rebalances
+//    (e.g. stop+start the same consumer quickly) can leave an in-flight
+//    Commit() with a stale generation id; broker rejects with IllegalGeneration.
+//    The protocol auto-recovers — next Consume() picks up the new generation —
+//    so just log and continue instead of crashing the consumer.
+try
+{
+    consumer.Commit(result);
+}
+catch (KafkaException ex) when (
+    ex.Error.Code == ErrorCode.IllegalGeneration ||
+    ex.Error.Code == ErrorCode.UnknownMemberId ||
+    ex.Error.Code == ErrorCode.RebalanceInProgress)
+{
+    Console.WriteLine($"[rebalance] commit skipped — {ex.Error.Code}");
+}
+```
+
+None of these are schema-registry concerns — they're the kind of operational details you discover the first time you use Aspire's Stop button on a Confluent consumer in front of an audience. They're additive to the schema-evolution lesson, not a substitute for it.
+
 ## Anti-patterns / pitfalls
 
 - **`AutoRegisterSchemas = true` in production.** Convenient for local dev; in prod it lets any service silently register a schema that breaks a downstream consumer. Set it to `false` everywhere outside dev and drive registration from CI / dashboard commands.
@@ -174,6 +260,10 @@ A one-shot `curlimages/curl` container waits for Apicurio's API to be reachable,
 - **Mixing formats on one topic.** Each message carries a schema id, but no .NET deserializer dispatches across formats. Pick one format per topic.
 - **Default ccompat hash mode without `APICURIO_CCOMPAT_USE_CANONICAL_HASH=true`** when using `Confluent.SchemaRegistry.Serdes.Avro` against Apicurio. Producers with `AutoRegisterSchemas=false` will fail with `40403` even after a successful schema registration if the bytes differ in formatting.
 - **Two registry APIs in one production app.** This demo uses both `/apis/ccompat/v7` (for Confluent SerDes) and `/apis/registry/v2` (for the investigation commands). That's a teaching split, not a production pattern — pick one and stick to it.
+- **Block-buffered stdout under Aspire/DCP.** When .NET detects stdout is redirected to a pipe (not a TTY), it switches to *block* buffering. A synchronous `Consume()` loop never yields long enough to flush, so `Console.WriteLine` output piles up in a 4 KB buffer and the consumer looks frozen in `aspire logs`. Producers don't hit this because `await ProduceAsync` yields. Fix: `Console.SetOut(new StreamWriter(Console.OpenStandardOutput()) { AutoFlush = true });` at the top of each consumer.
+- **Ignoring SIGTERM in console-app consumers.** `Console.CancelKeyPress` only fires on SIGINT (Ctrl-C). Aspire's "Stop" sends SIGTERM, which the .NET runtime handles by killing the process *before* the `finally` block runs. The consumer never calls `Close()`, never sends `LeaveGroup`, and the broker waits the full `SessionTimeoutMs` (default 45 s) before rebalancing. Use `PosixSignalRegistration.Create(PosixSignal.SIGTERM, ...)`.
+- **Crashing the consumer on `IllegalGeneration` / `UnknownMemberId` / `RebalanceInProgress`.** These are *expected* during back-to-back rebalances — they mean the consumer's cached generation id is stale because the group rebalanced. The protocol auto-recovers on the next `Consume()`. Treat them as benign, log a one-line `[rebalance] commit skipped` and keep going.
+- **Lazy topic creation with default 1 partition.** Without a `topic-init` sidecar, the topic is created on first publish with `num.partitions=1` (the broker default). One partition means at most one active consumer per group — concurrent v1+v2 consumers for the rolling-upgrade demo become impossible to show. Pre-create with the partition count you actually need.
 
 ## Evolution story
 
@@ -263,7 +353,10 @@ In one breath for the schema-evolution flow:
 
 1. `aspire run` → click `01` → start `producer-v1` + `consumer-v1`. Both run cleanly.
 2. **Rejection demo**: click `02`, then `03` (compat check + register attempt both fail). Optionally start `producer-v2-bad` to watch the producer crash on its first publish (HTTP 409 from registry).
-3. **BACKWARD evolution (consumer-first)**: click `04`, then `05` (v2 registered). Now stop `consumer-v1`, start `consumer-v2` — it reads producer-v1 messages cleanly. Then stop `producer-v1`, start `producer-v2`. The pair runs on v2.
+3. **BACKWARD evolution (consumer-first)**: click `04`, then `05` (v2 registered). With 2 partitions in `customer-upgraded` and the shared `customer-upgraded-consumer` group, you have two ways to roll the consumer side:
+   - **Realistic rolling upgrade**: leave `consumer-v1` running, *also* start `consumer-v2`. The group rebalances; each owns one partition. Both decode v1 messages cleanly (consumer-v2 fills `Region` with default null). Then stop `consumer-v1`; consumer-v2 takes both partitions.
+   - **Simple replace**: stop `consumer-v1`, start `consumer-v2`. Same destination state in fewer clicks.
+   Then stop `producer-v1`, start `producer-v2`. The pair runs on v2.
 4. **Wrong BACKWARD order (optional teaching beat)**: with v2 registered, leave `consumer-v1` running and start `producer-v2` *first*. `consumer-v1` reads its v1 backlog OK, then crashes on the first v2 message — `Avro.AvroException: Schema mismatch`. The consumer goes red in the dashboard. Stop `producer-v2`, restart `consumer-v1` to clear it.
 5. **FORWARD evolution (producer-first)**: click `06` (mode → FORWARD), then `07`, then `08` (v3 registered). Now stop `producer-v2`, start `producer-v3` — `consumer-v2` keeps reading. Then stop `consumer-v2`, start `consumer-v3`.
 6. **Wrong FORWARD order (optional)**: with v3 registered, leave `consumer-v3` running and start `producer-v2`. `consumer-v3` reads its v3 backlog OK, then crashes on the first v2 message with the same `Avro.AvroException`.
@@ -273,7 +366,7 @@ Inspect the topic in Kafka UI — every message carries a schema id in the 5-byt
 
 ## Files in this demo
 
-- `AppHost.cs` — Aspire orchestration + custom commands. The `apicurio` resource holds `01–99`; the synthetic `apicurio-investigation` resource holds `A1–A7`.
+- `AppHost.cs` — Aspire orchestration + custom commands + two one-shot init sidecars (`topic-init` under `broker`, `apicurio-init` under `apicurio`). The `apicurio` resource holds the schema-evolution commands `01–99`; the synthetic `apicurio-investigation` resource (also nested under `apicurio`) holds the `A1–A7` globalId/contentId commands. `kafka-ui` is also nested under `broker`.
 - `ProducerV1.cs`, `ProducerV2.cs`, `ProducerV2Bad.cs`, `ProducerV3.cs`, `ConsumerV1.cs`, `ConsumerV2.cs`, `ConsumerV3.cs` — file-based apps, one per schema version (plus the deliberately-broken v2-bad). The Avro-generated `Contracts.CustomerUpgraded` class is inlined at the bottom of each file — file-based programs are single-compilation-unit, so there is no cross-variant collision.
 - `schemas/customer-upgraded-v{1,2,3}.avsc`, `schemas/customer-upgraded-v2-bad.avsc`, `schemas/customer-promoted-v1.avsc` — source of truth for every registered schema. `customer-promoted-v1.avsc` is byte-different from `customer-upgraded-v1.avsc` only in filename — same canonical Avro form, registered under a different artifact id to demonstrate `contentId` sharing.
 - `generated/CustomerUpgradedV{1,2,3}.cs` — reference copies of the `avrogen` output, kept in-tree for diff visibility. The runtime uses the inlined copies; regen via `scripts/generate-avro-classes.sh` and paste the new body into the variant files.

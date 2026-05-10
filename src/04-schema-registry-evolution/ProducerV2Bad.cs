@@ -59,7 +59,7 @@ while (!cts.IsCancellationRequested)
     Console.WriteLine($"v2-bad -> {result.Topic}[{result.Partition.Value}]@{result.Offset.Value} key={customerId} tier={evt.Tier} region={evt.Region}");
 
     counter++;
-    try { await Task.Delay(TimeSpan.FromSeconds(1), cts.Token); }
+    try { await Task.Delay(TimeSpan.FromMilliseconds(100), cts.Token); }
     catch (OperationCanceledException) { break; }
 }
 

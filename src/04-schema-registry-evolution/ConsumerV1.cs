@@ -3,11 +3,17 @@
 #:package Confluent.SchemaRegistry.Serdes.Avro@2.10.1
 #:package Apache.Avro@1.12.1
 
+using System.Runtime.InteropServices;
 using Confluent.Kafka;
 using Confluent.Kafka.SyncOverAsync;
 using Confluent.SchemaRegistry;
 using Confluent.SchemaRegistry.Serdes;
 using Contracts;
+
+// Force line-buffered stdout. Default is block-buffered when redirected to a pipe
+// (which Aspire/DCP does), and the synchronous Consume() loop never yields long enough
+// for the runtime to flush — so log lines disappear into the buffer until the process exits.
+Console.SetOut(new StreamWriter(Console.OpenStandardOutput()) { AutoFlush = true });
 
 var bootstrap = Environment.GetEnvironmentVariable("ConnectionStrings__broker")
     ?? throw new InvalidOperationException("ConnectionStrings__broker env var is not set — run under the Aspire orchestrator.");
@@ -19,10 +25,12 @@ using var registry = new CachedSchemaRegistryClient(new SchemaRegistryConfig { U
 var config = new ConsumerConfig
 {
     BootstrapServers = bootstrap,
-    GroupId = "customer-upgraded-consumer-v1",
+    GroupId = "customer-upgraded-consumer",
     EnableAutoCommit = false,
     AutoOffsetReset = AutoOffsetReset.Earliest,
-    PartitionAssignmentStrategy = PartitionAssignmentStrategy.CooperativeSticky
+    PartitionAssignmentStrategy = PartitionAssignmentStrategy.CooperativeSticky,
+    SessionTimeoutMs = 6000,        // default 45000 — too slow to detect a dead consumer in a live demo
+    HeartbeatIntervalMs = 2000,     // must be < SessionTimeoutMs / 3
 };
 
 using var consumer = new ConsumerBuilder<string, CustomerUpgraded>(config)
@@ -34,6 +42,14 @@ consumer.Subscribe("customer-upgraded");
 
 using var cts = new CancellationTokenSource();
 Console.CancelKeyPress += (_, e) => { e.Cancel = true; cts.Cancel(); };
+// Aspire's "Stop" sends SIGTERM. Without this handler the .NET runtime kills the
+// process WITHOUT running the finally block, so consumer.Close() never sends
+// LeaveGroup → broker waits SessionTimeoutMs to declare the consumer dead.
+using var sigTerm = PosixSignalRegistration.Create(PosixSignal.SIGTERM, ctx =>
+{
+    ctx.Cancel = true;   // suppress default OS-level termination
+    cts.Cancel();        // break the consume loop → finally → consumer.Close() → LeaveGroup
+});
 
 Console.WriteLine($"consumer-v1 started — broker={bootstrap} registry={registryUrl} group={config.GroupId} topic=customer-upgraded");
 
@@ -46,7 +62,19 @@ try
 
         Console.WriteLine($"v1 <- {result.Topic}[{result.Partition.Value}]@{result.Offset.Value} key={result.Message.Key} tier={e.Tier} source={e.Source}");
 
-        consumer.Commit(result);
+        try
+        {
+            consumer.Commit(result);
+        }
+        catch (KafkaException ex) when (
+            ex.Error.Code == ErrorCode.IllegalGeneration ||
+            ex.Error.Code == ErrorCode.UnknownMemberId ||
+            ex.Error.Code == ErrorCode.RebalanceInProgress)
+        {
+            // Expected race during rebalance — our cached generation id is stale.
+            // The protocol auto-recovers; next Consume() picks up the new generation.
+            Console.WriteLine($"[rebalance] commit skipped — {ex.Error.Code}");
+        }
     }
 }
 catch (OperationCanceledException) { /* shutdown */ }

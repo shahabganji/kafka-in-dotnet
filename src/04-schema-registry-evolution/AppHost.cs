@@ -2,11 +2,9 @@
 #:package Aspire.Hosting.AppHost@13.3.0
 #:package Aspire.Hosting.Kafka@13.3.0
 
-using System.Net.Http;
 using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
-using Aspire.Hosting.ApplicationModel;
 
 #pragma warning disable ASPIRECSHARPAPPS001
 
@@ -82,12 +80,32 @@ var apicurioInit = builder
     .WaitFor(apicurio)
     .WithParentRelationship(apicurio);
 
-// Wire Kafka UI to Apicurio's ccompat endpoint
+// One-shot sidecar: creates `customer-upgraded` with 2 partitions BEFORE any
+// producer/consumer starts. Demo benefit: 2 partitions lets two consumers in the
+// same group share work concurrently (rolling-upgrade scenarios show partition
+// reassignment between v1/v2/v3 instances). Without this, producers create the
+// topic lazily with the broker's default num.partitions=1.
+// Nested under `broker` in the dashboard via WithParentRelationship.
+var topicInit = builder
+    .AddContainer("topic-init", "confluentinc/confluent-local", "8.1.1")
+    .WithEntrypoint("/bin/bash")
+    .WithArgs("-c",
+        "until kafka-topics --bootstrap-server broker:9093 --list >/dev/null 2>&1; do " +
+        "  echo 'waiting for kafka...'; sleep 1; " +
+        "done && " +
+        "kafka-topics --bootstrap-server broker:9093 --create --if-not-exists " +
+        "  --topic customer-upgraded --partitions 2 --replication-factor 1 && " +
+        "kafka-topics --bootstrap-server broker:9093 --describe --topic customer-upgraded")
+    .WaitFor(kafka)
+    .WithParentRelationship(kafka);
+
+// Wire Kafka UI to Apicurio's ccompat endpoint; nest it under broker in the dashboard.
 kafka.WithKafkaUI(ui => ui
     .WithEnvironment(ctx => ctx.EnvironmentVariables["KAFKA_CLUSTERS_0_SCHEMAREGISTRY"] =
         ReferenceExpression.Create(
             $"http://apicurio:{apicurioEndpoint.Property(EndpointProperty.TargetPort)}{CcompatPath}"))
-    .WaitFor(apicurio));
+    .WaitFor(apicurio)
+    .WithParentRelationship(kafka));
 
 // =====================================================================================
 // HTTP plumbing — single helper that all commands route through
@@ -313,6 +331,7 @@ void AddApp(string name, string file) =>
     builder.AddCSharpApp(name, file)
         .WithReference(kafka).WaitFor(kafka)
         .WaitForCompletion(apicurioInit)
+        .WaitForCompletion(topicInit)
         .WithEnvironment(ctx => ctx.EnvironmentVariables["SchemaRegistry__Url"] =
             ReferenceExpression.Create($"{apicurioEndpoint}{CcompatPath}"))
         .WithExplicitStart();

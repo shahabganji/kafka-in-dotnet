@@ -56,7 +56,7 @@ while (!cts.IsCancellationRequested)
     Console.WriteLine($"v1 -> {result.Topic}[{result.Partition.Value}]@{result.Offset.Value} key={customerId} tier={evt.Tier} source={evt.Source}");
 
     counter++;
-    try { await Task.Delay(TimeSpan.FromSeconds(1), cts.Token); }
+    try { await Task.Delay(TimeSpan.FromMilliseconds(100), cts.Token); }
     catch (OperationCanceledException) { break; }
 }
 
