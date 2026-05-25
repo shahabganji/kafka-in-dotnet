@@ -12,4 +12,7 @@
     <Project Path="test/Consumer.IntegrationTests/Consumer.IntegrationTests.csproj" />
     <Project Path="test/Producer.IntegrationTests/Producer.IntegrationTests.csproj" />
   </Folder>
+  <Folder Name="/_root/">
+    <File Path="global.json" />
+  </Folder>
 </Solution>
