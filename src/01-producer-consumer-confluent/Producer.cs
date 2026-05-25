@@ -29,11 +29,11 @@ var config = new ProducerConfig
     BatchNumMessages = 10_000,
 };
 
-const string topic = "hello-world";
 using var producer = new ProducerBuilder<string, string>(config).Build();
 
 var counter = 0;
 
+const string topic = "hello-world";
 Console.WriteLine($"producer started — broker={bootstrap} topic={topic}");
 
 while (!cts.IsCancellationRequested)
