@@ -27,11 +27,13 @@ builder.AddCSharpApp("producer", "Producer.cs")
 builder.AddCSharpApp("consumer-confluent", "Consumer.Confluent.cs")
     .WithReference(kafka)
     .WaitForCompletion(topicInit)
+    .WithExplicitStart()
     .WithReplicas(3);
 
 builder.AddCSharpApp("consumer-kafkaflow", "Consumer.KafkaFlow.cs")
     .WithReference(kafka)
     .WaitForCompletion(topicInit)
+    .WithExplicitStart()
     .WithReplicas(2);
 
 builder.Build().Run();
